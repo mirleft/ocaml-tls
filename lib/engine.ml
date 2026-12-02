@@ -491,12 +491,6 @@ let handle_raw_record state (hdr, buf as record : raw_record) =
   let state' = { state with handshake ; encryptor ; decryptor ; read_closed } in
   Ok (state', encs, data)
 
-let maybe_app a b = match a, b with
-  | Some x, Some y -> Some (x ^ y)
-  | Some x, None   -> Some x
-  | None  , Some y -> Some y
-  | None  , None   -> None
-
 let assemble_records (version : tls_version) rs =
   let version = match version with `TLS_1_3 -> `TLS_1_2 | x -> x in
   String.concat "" (List.map (Writer.assemble_hdr version) rs)
@@ -505,16 +499,23 @@ let assemble_records (version : tls_version) rs =
 let handle_tls state buf =
   Tracing.cs ~tag:"wire-in" buf ;
 
-  let rec handle_records st = function
-    | []    -> Ok (st, [], None)
+  let rec handle_records st datas = function
+    | []    ->
+      let data = match datas with
+        | [] -> None
+        | [ d ] -> Some d
+        | ds -> Some (String.concat "" (List.rev ds))
+      in
+      Ok (st, [], data)
     | r::rs ->
       let* st, raw_rs, data = handle_raw_record st r in
-      let* st', raw_rs', data' = handle_records st rs in
-      Ok (st', raw_rs @ raw_rs', maybe_app data data')
+      let datas = match data with None -> datas | Some d -> d :: datas in
+      let* st', raw_rs', data = handle_records st datas rs in
+      Ok (st', raw_rs @ raw_rs', data)
   in
   match
     let* in_records, fragment = separate_records (state.fragment ^ buf) in
-    let* state', out_records, data = handle_records state in_records in
+    let* state', out_records, data = handle_records state [] in_records in
     let version = state'.handshake.protocol_version in
     let resp = match out_records with
       | [] -> None
