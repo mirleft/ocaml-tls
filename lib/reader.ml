@@ -45,12 +45,9 @@ let parse_version = catch parse_version_exn
 
 let parse_any_version = catch parse_any_version_exn
 
-let parse_record buf off =
+let parse_record_off buf off =
   if String.length buf - off < 5 then
-    let r =
-      if off = 0 then buf else String.sub buf off (String.length buf - off)
-    in
-    Ok (`Fragment r)
+    Ok (`Fragment off)
   else
     let typ = String.get_uint8 buf off
     and version = parse_version_int ~off:(off + 1) buf
@@ -62,10 +59,7 @@ let parse_record buf off =
          2 ^ 14 for TLSPlaintext *)
       Error (`Record_overflow x)
     | x when 5 + x > String.length buf - off ->
-      let r =
-        if off = 0 then buf else String.sub buf off (String.length buf - off)
-      in
-      Ok (`Fragment r)
+      Ok (`Fragment off)
     | x ->
       match
         tls_any_version_of_pair version,
@@ -74,8 +68,18 @@ let parse_record buf off =
       | None, _ -> Error (`Protocol_version (`Unknown_record version))
       | _, None -> Error (`Unexpected (`Content_type typ))
       | Some version, Some content_type ->
-        let payload = String.sub buf (off + 5) x in
-        Ok (`Record (({ content_type ; version }, payload), off + 5 + x))
+        Ok (`Record (({ content_type ; version }, off + 5, x), off + 5 + x))
+
+let parse_record buf off =
+  match parse_record_off buf off with
+  | Ok (`Fragment off) ->
+    let r =
+      if off = 0 then buf else String.sub buf off (String.length buf - off)
+    in
+    Ok (`Fragment r)
+  | Ok (`Record ((hdr, payload_off, len), next)) ->
+    Ok (`Record ((hdr, String.sub buf payload_off len), next))
+  | Error e -> Error e
 
 let validate_alert (lvl, typ) =
   let open Packet in

@@ -140,6 +140,18 @@ let decrypt_aead (type a) ~cipher ~key ~nonce ?adata data =
   let module C = (val cipher : AEAD with type key = a) in
   C.authenticate_decrypt ~key ~nonce ?adata data
 
+let decrypt_aead_off (type a) ~cipher ~key ~nonce ?adata src off len =
+  let module C = (val cipher : AEAD with type key = a) in
+  if len < C.tag_size then
+    None
+  else
+    let plen = len - C.tag_size in
+    let dst = Bytes.create plen in
+    if C.authenticate_decrypt_into ~key ~nonce ?adata src ~src_off:off
+        ~tag_off:(off + plen) dst ~dst_off:0 plen
+    then Some (Bytes.unsafe_to_string dst)
+    else None
+
 let encrypt_cbc (type a) ~cipher ~key ~iv data =
   let module C = (val cipher : Block.CBC with type key = a) in
   let message = C.encrypt ~key ~iv (data ^ cbc_pad C.block_size data) in

@@ -71,10 +71,10 @@ let new_state config role =
     write_closed = false ;
   }
 
-type raw_record = tls_hdr * string
+type raw_record = tls_hdr * string * int * int
 
-let pp_raw_record ppf (hdr, data) =
-  Fmt.pf ppf "%a (%u bytes data)" pp_tls_hdr hdr (String.length data)
+let pp_raw_record ppf (hdr, _, _, len) =
+  Fmt.pf ppf "%a (%u bytes data)" pp_tls_hdr hdr len
 
 let pp_frame ppf (ty, data) =
   Fmt.pf ppf "%a (%u bytes data)" Packet.pp_content_type ty
@@ -161,7 +161,8 @@ let verify_mac sequence mac mac_k ty ver decrypted =
   Ok body
 
 
-let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf =
+let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src off len =
+  let buf () = String.sub src off len in
 
   let compute_mac seq mac mac_k buf = verify_mac seq mac mac_k ty version buf in
   (* hmac is computed in this failure branch from the encrypted data, in the
@@ -173,7 +174,7 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf 
      plaintext length. *)
   (* defense against http://lasecwww.epfl.ch/memo/memo_ssl.shtml 1) in
      https://www.openssl.org/~bodo/tls-cbc.txt *)
-  let mask_decrypt_failure seq mac mac_k =
+  let mask_decrypt_failure seq mac mac_k buf =
     let* _ = compute_mac seq mac mac_k buf in
     Error (`Fatal `Bad_mac)
   in
@@ -182,49 +183,51 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf 
     let seq = ctx.sequence in
     match ctx.cipher_st with
     | CBC c ->
+       let record = buf () in
        let dec iv buf =
          match Crypto.decrypt_cbc ~cipher:c.cipher ~key:c.cipher_secret ~iv buf with
          | None ->
-            mask_decrypt_failure seq c.hmac c.hmac_secret
+            mask_decrypt_failure seq c.hmac c.hmac_secret record
          | Some (dec, iv') ->
             let* msg = compute_mac seq c.hmac c.hmac_secret dec in
             Ok (msg, iv')
        in
        ( match c.iv_mode with
          | Iv iv ->
-            let* msg, iv' = dec iv buf in
+            let* msg, iv' = dec iv record in
             Ok (CBC { c with iv_mode = Iv iv' }, msg)
          | Random_iv ->
-            if String.length buf < Crypto.cbc_block c.cipher then
+            if String.length record < Crypto.cbc_block c.cipher then
               Error (`Fatal (`Decode "MAC underflow"))
             else
-              let iv, buf = split_str buf (Crypto.cbc_block c.cipher) in
+              let iv, buf = split_str record (Crypto.cbc_block c.cipher) in
               let* msg, _ = dec iv buf in
               Ok (CBC c, msg) )
 
     | AEAD c ->
       if c.explicit_nonce then
         let explicit_nonce_len = 8 in
-        if String.length buf < explicit_nonce_len then
+        if len < explicit_nonce_len then
           Error (`Fatal (`Decode "MAC underflow"))
         else
-          let explicit_nonce, buf = split_str buf explicit_nonce_len in
+          let explicit_nonce = String.sub src off explicit_nonce_len in
+          let off = off + explicit_nonce_len and len = len - explicit_nonce_len in
           let adata =
             let ver = pair_of_tls_version version in
-            Crypto.pseudo_header seq ty ver (String.length buf - Crypto.tag_len c.cipher)
+            Crypto.pseudo_header seq ty ver (len - Crypto.tag_len c.cipher)
           and nonce = c.nonce ^ explicit_nonce
           in
-          match Crypto.decrypt_aead ~cipher:c.cipher ~key:c.cipher_secret ~nonce ~adata buf with
+          match Crypto.decrypt_aead_off ~cipher:c.cipher ~key:c.cipher_secret ~nonce ~adata src off len with
           | None -> Error (`Fatal `Bad_mac)
           | Some x -> Ok (AEAD c, x)
       else
         (* RFC 7905: no explicit nonce, instead TLS 1.3 construction is adapted *)
         let adata =
           let ver = pair_of_tls_version version in
-          Crypto.pseudo_header seq ty ver (String.length buf - Crypto.tag_len c.cipher)
+          Crypto.pseudo_header seq ty ver (len - Crypto.tag_len c.cipher)
         and nonce = Crypto.aead_nonce c.nonce seq
         in
-        (match Crypto.decrypt_aead ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce buf with
+        (match Crypto.decrypt_aead_off ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce src off len with
          | None -> Error (`Fatal `Bad_mac)
          | Some x -> Ok (AEAD c, x))
   in
@@ -238,10 +241,10 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf 
        the APP_DATA above cannot be decrypted or used, so we drop it.
     *)
     Ok (None, "", Packet.APPLICATION_DATA)
-  | None, _ -> Ok (st, buf, ty)
+  | None, _ -> Ok (st, buf (), ty)
   | Some ctx, `TLS_1_3 ->
     (match ty with
-     | Packet.CHANGE_CIPHER_SPEC -> Ok (st, buf, ty)
+     | Packet.CHANGE_CIPHER_SPEC -> Ok (st, buf (), ty)
      | Packet.APPLICATION_DATA ->
        (match ctx.cipher_st with
         | AEAD c ->
@@ -257,8 +260,8 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf 
             in
             eat (pred (String.length x))
           in
-          let adata = Crypto.adata_1_3 (String.length buf) in
-          (match Crypto.decrypt_aead ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce buf with
+          let adata = Crypto.adata_1_3 len in
+          (match Crypto.decrypt_aead_off ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce src off len with
            | None ->
              if trial then
                Ok (Some ctx, "", Packet.APPLICATION_DATA)
@@ -277,14 +280,16 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty buf 
     Ok (Some ctx', msg, ty)
 
 (* party time *)
-let separate_records : string -> ((tls_hdr * string) list * string, failure) result
+let separate_records : string -> (raw_record list * string, failure) result
   = fun buf ->
     let rec go buf off =
-      match Reader.parse_record buf off with
-      | Ok (`Fragment b) -> Ok ([], b)
-      | Ok (`Record (packet, off)) ->
+      match Reader.parse_record_off buf off with
+      | Ok (`Fragment off) ->
+        let b = if off = 0 then buf else String.sub buf off (String.length buf - off) in
+        Ok ([], b)
+      | Ok (`Record ((hdr, poff, len), off)) ->
         let* tl, frag = go buf off in
-        Ok (packet :: tl, frag)
+        Ok ((hdr, buf, poff, len) :: tl, frag)
       | Error e ->
         Tracing.cs ~tag:"buf-in" buf ;
         Error (`Fatal e)
@@ -428,9 +433,9 @@ let handle_packet hs buf = function
      in
      Ok (hs, items, None, false)
 
-let decrement_early_data hs ty buf =
+let decrement_early_data hs ty len =
   let bytes left cipher =
-    let count = String.length buf - (Ciphersuite.tag_length (Ciphersuite.privprot13 cipher) + 1 (* content type *)) in
+    let count = len - (Ciphersuite.tag_length (Ciphersuite.privprot13 cipher) + 1 (* content type *)) in
     let left' = Int32.sub left (Int32.of_int count) in
     if left' < 0l then
       Error (`Fatal (`Unexpected (`Message "too many 0RTT bytes")))
@@ -449,7 +454,7 @@ let decrement_early_data hs ty buf =
     Ok hs
 
 (* the main thingy *)
-let handle_raw_record state (hdr, buf as record : raw_record) =
+let handle_raw_record state (hdr, src, off, len as record : raw_record) =
 
   Tracing.debug (fun m -> m "record-in %a" pp_raw_record record) ;
   let hs = state.handshake in
@@ -471,8 +476,8 @@ let handle_raw_record state (hdr, buf as record : raw_record) =
     | Server13 _ -> hs.early_data_left > 0l && String.length hs.hs_fragment = 0
     | _ -> false
   in
-  let* dec_st, dec, ty = decrypt ~trial version state.decryptor hdr.content_type buf in
-  let* handshake = decrement_early_data hs ty buf in
+  let* dec_st, dec, ty = decrypt ~trial version state.decryptor hdr.content_type src off len in
+  let* handshake = decrement_early_data hs ty len in
   Tracing.debug (fun m -> m "frame-in %a" pp_frame (ty, dec)) ;
   let* handshake, items, data, read_closed = handle_packet handshake dec ty in
   let encryptor, decryptor, encs =
