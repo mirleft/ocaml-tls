@@ -632,13 +632,54 @@ let handle_tls state buf =
       Tracing.debug (fun m -> m "failure %a" pp_failure x) ;
       Error (x, `Response resp)
 
+let encrypt_records_13 (type k) ctx (c : k aead_state) records =
+  let max_len = 1 lsl 14 in
+  let tag = Crypto.tag_len c.cipher in
+  let count len = if len = 0 then 1 else (len + max_len - 1) / max_len in
+  let total =
+    List.fold_left (fun n (_, buf) ->
+        let len = String.length buf in
+        n + len + count len * (5 + 1 + tag))
+      0 records
+  in
+  let out = Bytes.create total in
+  let scratch = Scratch.take (max_len + 1) in
+  let rec go seq pos = function
+    | [] -> seq
+    | (ty, buf) :: rest ->
+      let bufl = String.length buf in
+      let rec chunk seq pos off =
+        let len = min max_len (bufl - off) in
+        Bytes.blit_string buf off scratch 0 len;
+        Bytes.set_uint8 scratch len (Packet.content_type_to_int ty);
+        let clen = len + 1 + tag in
+        Writer.assemble_hdr_into out pos `TLS_1_2 Packet.APPLICATION_DATA clen;
+        let nonce = Crypto.aead_nonce c.nonce seq in
+        let adata = Crypto.adata_1_3 clen in
+        Crypto.encrypt_aead_into ~cipher:c.cipher ~key:c.cipher_secret ~nonce ~adata
+          (Bytes.unsafe_to_string scratch) (len + 1) out (pos + 5);
+        let seq = Int64.succ seq and pos = pos + 5 + clen and off = off + len in
+        if off < bufl then chunk seq pos off else go seq pos rest
+      in
+      chunk seq pos 0
+  in
+  let sequence = go ctx.sequence 0 records in
+  Scratch.give scratch;
+  Some { ctx with sequence }, Bytes.unsafe_to_string out
+
 let send_records (st : state) records =
   let version = st.handshake.protocol_version in
   List.iter (fun f -> Tracing.debug (fun m -> m "frame-out %a" pp_frame f)) records ;
-  let (encryptor, encs) =
-    encrypt_records st.encryptor version records in
-  List.iter (fun f -> Tracing.debug (fun m -> m "record-out %a" pp_frame f)) encs ;
-  let data = assemble_records version encs in
+  let encryptor, data =
+    match version, st.encryptor with
+    | `TLS_1_3, Some ({ cipher_st = AEAD c ; _ } as ctx) ->
+      encrypt_records_13 ctx c records
+    | _ ->
+      let (encryptor, encs) =
+        encrypt_records st.encryptor version records in
+      List.iter (fun f -> Tracing.debug (fun m -> m "record-out %a" pp_frame f)) encs ;
+      encryptor, assemble_records version encs
+  in
   Tracing.cs ~tag:"wire-out" data ;
   ({ st with encryptor }, data)
 
