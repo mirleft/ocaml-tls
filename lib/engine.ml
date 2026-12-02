@@ -165,13 +165,14 @@ let verify_mac sequence mac mac_k ty ver decrypted =
 (* [take] empties the slot, so a concurrent user (another systhread or fiber)
    allocates its own buffer instead of sharing one. *)
 module Scratch = struct
-  let slot = Domain.DLS.new_key (fun () -> Atomic.make Bytes.empty)
+  let plain = Domain.DLS.new_key (fun () -> Atomic.make Bytes.empty)
+  let cipher = Domain.DLS.new_key (fun () -> Atomic.make Bytes.empty)
 
-  let take len =
+  let take ?(slot = plain) len =
     let b = Atomic.exchange (Domain.DLS.get slot) Bytes.empty in
-    if Bytes.length b >= len then b else Bytes.create (max len (1 lsl 14 + 256))
+    if Bytes.length b >= len then b else Bytes.create (max len (1 lsl 14 + 2048 + 5))
 
-  let give b = Atomic.set (Domain.DLS.get slot) b
+  let give ?(slot = plain) b = Atomic.set (Domain.DLS.get slot) b
 end
 
 let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src off len =
@@ -304,8 +305,8 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src 
     Ok (Some ctx', msg, ty)
 
 (* party time *)
-let separate_records : string -> (raw_record list * int, failure) result
-  = fun buf ->
+let separate_records : ?off:int -> string -> (raw_record list * int, failure) result
+  = fun ?(off = 0) buf ->
     let rec go buf off =
       match Reader.parse_record_off buf off with
       | Ok (`Fragment off) -> Ok ([], off)
@@ -316,7 +317,7 @@ let separate_records : string -> (raw_record list * int, failure) result
         Tracing.cs ~tag:"buf-in" buf ;
         Error (`Fatal e)
     in
-    go buf 0
+    go buf off
 
 let encrypt_records encryptor version records =
   let rec crypt st acc = function
@@ -540,24 +541,54 @@ let handle_tls state buf =
       Ok (st', raw_rs @ raw_rs', maybe_app data data')
   in
   match
-    let input =
-      let flen = String.length state.fragment - state.fragment_off in
-      if flen = 0 then buf
-      else begin
-        let b = Bytes.create (flen + String.length buf) in
-        Bytes.blit_string state.fragment state.fragment_off b 0 flen;
-        Bytes.blit_string buf 0 b flen (String.length buf);
-        Bytes.unsafe_to_string b
-      end
+    let flen = String.length state.fragment - state.fragment_off in
+    let concat () =
+      let b = Bytes.create (flen + String.length buf) in
+      Bytes.blit_string state.fragment state.fragment_off b 0 flen;
+      Bytes.blit_string buf 0 b flen (String.length buf);
+      let input = Bytes.unsafe_to_string b in
+      let* in_records, off = separate_records input in
+      Ok (in_records, input, off, None)
     in
-    let* in_records, fragment_off = separate_records input in
+    let* in_records, input, fragment_off, held =
+      if flen = 0 then
+        let* in_records, off = separate_records buf in
+        Ok (in_records, buf, off, None)
+      else if flen + String.length buf < 5 then
+        concat ()
+      else
+        let byte i =
+          if i < flen then String.get_uint8 state.fragment (state.fragment_off + i)
+          else String.get_uint8 buf (i - flen)
+        in
+        let rlen = 5 + (byte 3 lsl 8) lor byte 4 in
+        if rlen > 5 + 1 lsl 14 + 2048 || flen + String.length buf < rlen then
+          concat ()
+        else
+          let s = Scratch.take ~slot:Scratch.cipher rlen in
+          Bytes.blit_string state.fragment state.fragment_off s 0 flen;
+          Bytes.blit_string buf 0 s flen (rlen - flen);
+          let first = Bytes.unsafe_to_string s in
+          match Reader.parse_record_off first 0 with
+          | Ok (`Record ((hdr, poff, len), _)) ->
+            (match separate_records ~off:(rlen - flen) buf with
+             | Ok (rest, off) -> Ok ((hdr, first, poff, len) :: rest, buf, off, Some s)
+             | Error e -> Scratch.give ~slot:Scratch.cipher s; Error e)
+          | Ok (`Fragment _) -> assert false
+          | Error e ->
+            Scratch.give ~slot:Scratch.cipher s;
+            Tracing.cs ~tag:"buf-in" (String.sub first 0 rlen) ;
+            Error (`Fatal e)
+    in
     let fragment, fragment_off =
       let left = String.length input - fragment_off in
       if left = 0 then "", 0
       else if fragment_off > 5 + 1 lsl 14 + 2048 then String.sub input fragment_off left, 0
       else input, fragment_off
     in
-    let* state', out_records, data = handle_records state in_records in
+    let handled = handle_records state in_records in
+    Option.iter (Scratch.give ~slot:Scratch.cipher) held;
+    let* state', out_records, data = handled in
     let version = state'.handshake.protocol_version in
     let resp = match out_records with
       | [] -> None
