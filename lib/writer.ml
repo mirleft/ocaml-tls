@@ -20,11 +20,14 @@ let assemble_any_protocol_version version =
   assemble_any_protocol_version_into buf 0 version;
   Bytes.unsafe_to_string buf
 
+let assemble_hdr_into buf off version content_type len =
+  Bytes.set_uint8 buf off (content_type_to_int content_type);
+  assemble_protocol_version_int buf (off + 1) version;
+  Bytes.set_uint16_be buf (off + 3) len
+
 let assemble_hdr version (content_type, payload) =
   let buf = Bytes.create 5 in
-  Bytes.set_uint8 buf 0 (content_type_to_int content_type);
-  assemble_protocol_version_int buf 1 version;
-  Bytes.set_uint16_be buf 3 (String.length payload);
+  assemble_hdr_into buf 0 version content_type (String.length payload);
   Bytes.unsafe_to_string buf ^ payload
 
 type len = One | Two | Three
