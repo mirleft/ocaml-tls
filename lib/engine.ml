@@ -162,6 +162,18 @@ let verify_mac sequence mac mac_k ty ver decrypted =
   Ok body
 
 
+(* [take] empties the slot, so a concurrent user (another systhread or fiber)
+   allocates its own buffer instead of sharing one. *)
+module Scratch = struct
+  let slot = Domain.DLS.new_key (fun () -> Atomic.make Bytes.empty)
+
+  let take len =
+    let b = Atomic.exchange (Domain.DLS.get slot) Bytes.empty in
+    if Bytes.length b >= len then b else Bytes.create (max len (1 lsl 14 + 256))
+
+  let give b = Atomic.set (Domain.DLS.get slot) b
+end
+
 let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src off len =
   let buf () = String.sub src off len in
 
@@ -250,27 +262,38 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src 
        (match ctx.cipher_st with
         | AEAD c ->
           let nonce = Crypto.aead_nonce c.nonce ctx.sequence in
-          let unpad x =
+          let unpad x plen =
             let rec eat = function
               | -1 -> Error (`Fatal (`Unexpected (`Message "missing content type")))
-              | idx -> match String.get_uint8 x idx with
+              | idx -> match Bytes.get_uint8 x idx with
                 | 0 -> eat (pred idx)
                 | n -> match Packet.int_to_content_type n with
-                  | Some ct -> Ok (String.sub x 0 idx, ct)
+                  | Some ct -> Ok (Bytes.sub_string x 0 idx, ct)
                   | None -> Error (`Fatal (`Unexpected (`Content_type n)))
             in
-            eat (pred (String.length x))
+            eat (pred plen)
+          in
+          let failed () =
+            if trial then
+              Ok (Some ctx, "", Packet.APPLICATION_DATA)
+            else
+              Error (`Fatal `Bad_mac)
           in
           let adata = Crypto.adata_1_3 len in
-          (match Crypto.decrypt_aead_off ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce src off len with
-           | None ->
-             if trial then
-               Ok (Some ctx, "", Packet.APPLICATION_DATA)
-             else
-               Error (`Fatal `Bad_mac)
-           | Some x ->
-             let* data, ty = unpad x in
-             Ok (Some { ctx with sequence = Int64.succ ctx.sequence }, data, ty))
+          let plen = len - Crypto.tag_len c.cipher in
+          if plen < 0 then failed ()
+          else begin
+            let scratch = Scratch.take plen in
+            let r =
+              if Crypto.decrypt_aead_into ~adata ~cipher:c.cipher ~key:c.cipher_secret ~nonce src off len scratch then
+                let* data, ty = unpad scratch plen in
+                Ok (Some { ctx with sequence = Int64.succ ctx.sequence }, data, ty)
+              else
+                failed ()
+            in
+            Scratch.give scratch;
+            r
+          end
         | _ -> Error (`Fatal (`Handshake (`Message "unexpected cipher state (must be AEAD)"))))
      | ct ->
        let msg = "unexpected content type (TLS 1.3, encrypted) " ^ Packet.content_type_to_string ct in
