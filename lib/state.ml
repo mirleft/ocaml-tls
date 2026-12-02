@@ -187,6 +187,7 @@ type state = {
   decryptor : crypto_state ; (* the current decryption state *)
   encryptor : crypto_state ; (* the current encryption state *)
   fragment  : string ; (* the leftover fragment from TCP fragmentation *)
+  fragment_off : int ; (* the leftover starts at this offset of [fragment] *)
   read_closed : bool ;
   write_closed : bool ;
 }

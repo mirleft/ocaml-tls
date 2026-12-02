@@ -67,6 +67,7 @@ let new_state config role =
     decryptor = None ;
     encryptor = None ;
     fragment  = "" ;
+    fragment_off = 0 ;
     read_closed = false ;
     write_closed = false ;
   }
@@ -280,13 +281,11 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src 
     Ok (Some ctx', msg, ty)
 
 (* party time *)
-let separate_records : string -> (raw_record list * string, failure) result
+let separate_records : string -> (raw_record list * int, failure) result
   = fun buf ->
     let rec go buf off acc =
       match Reader.parse_record buf off with
-      | Ok (`Fragment off) ->
-        let b = if off = 0 then buf else String.sub buf off (String.length buf - off) in
-        Ok (List.rev acc, b)
+      | Ok (`Fragment off) -> Ok (List.rev acc, off)
       | Ok (`Record ((hdr, poff, len), off)) ->
         let acc = (hdr, buf, poff, len) :: acc in
         (go [@tailcall]) buf off acc
@@ -519,8 +518,24 @@ let handle_tls state buf =
       (handle_records [@tailcall]) st outs datas rs
   in
   match
-    let input = if String.length state.fragment = 0 then buf else state.fragment ^ buf in
-    let* in_records, fragment = separate_records input in
+    let input =
+      let flen = String.length state.fragment - state.fragment_off in
+      if flen = 0 then
+        buf
+      else begin
+        let b = Bytes.create (flen + String.length buf) in
+        Bytes.blit_string state.fragment state.fragment_off b 0 flen;
+        Bytes.blit_string buf 0 b flen (String.length buf);
+        Bytes.unsafe_to_string b
+      end
+    in
+    let* in_records, fragment_off = separate_records input in
+    let fragment, fragment_off =
+      let left = String.length input - fragment_off in
+      if left = 0 then "", 0
+      else if 2 * left < String.length input then String.sub input fragment_off left, 0
+      else input, fragment_off
+    in
     let* state', out_records, data = handle_records state [] [] in_records in
     let version = state'.handshake.protocol_version in
     let resp = match out_records with
@@ -530,7 +545,7 @@ let handle_tls state buf =
         Tracing.cs ~tag:"wire-out" out ;
         Some out
     in
-    Ok ({ state' with fragment }, resp, data)
+    Ok ({ state' with fragment ; fragment_off }, resp, data)
   with
   | Ok (state, resp, data) ->
       let res =
