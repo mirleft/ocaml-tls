@@ -513,7 +513,8 @@ let handle_tls state buf =
       Ok (st', raw_rs @ raw_rs', maybe_app data data')
   in
   match
-    let* in_records, fragment = separate_records (state.fragment ^ buf) in
+    let input = if String.length state.fragment = 0 then buf else state.fragment ^ buf in
+    let* in_records, fragment = separate_records input in
     let* state', out_records, data = handle_records state in_records in
     let version = state'.handshake.protocol_version in
     let resp = match out_records with
