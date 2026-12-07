@@ -499,20 +499,20 @@ let maybe_app a b = match a, b with
 
 let assemble_records (version : tls_version) rs =
   let version = match version with `TLS_1_3 -> `TLS_1_2 | x -> x in
-  match rs with
-  | [ r ] -> Writer.assemble_hdr version r
-  | rs ->
-    let total = List.fold_left (fun n (_, p) -> n + 5 + String.length p) 0 rs in
-    let out = Bytes.create total in
-    let _ : int =
-      List.fold_left (fun off (ct, p) ->
-          let len = String.length p in
-          Writer.assemble_hdr_into out off version ct len;
-          Bytes.blit_string p 0 out (off + 5) len;
-          off + 5 + len)
-        0 rs
-    in
-    Bytes.unsafe_to_string out
+  let hdr_size = Packet.record_header_size in
+  let total =
+    List.fold_left (fun n (_, p) -> n + hdr_size + String.length p) 0 rs
+  in
+  let out = Bytes.create total in
+  let _ : int =
+    List.fold_left (fun off (ct, p) ->
+        let len = String.length p in
+        Writer.assemble_hdr_into out off version ct len;
+        Bytes.blit_string p 0 out (off + hdr_size) len;
+        off + hdr_size + len)
+      0 rs
+  in
+  Bytes.unsafe_to_string out
 
 (* main entry point *)
 let handle_tls state buf =
