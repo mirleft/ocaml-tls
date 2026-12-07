@@ -499,23 +499,23 @@ let assemble_records (version : tls_version) rs =
 let handle_tls state buf =
   Tracing.cs ~tag:"wire-in" buf ;
 
-  let rec handle_records st datas = function
+  let rec handle_records st outs datas = function
     | []    ->
       let data = match datas with
         | [] -> None
         | [ d ] -> Some d
         | ds -> Some (String.concat "" (List.rev ds))
       in
-      Ok (st, [], data)
+      Ok (st, List.rev outs, data)
     | r::rs ->
       let* st, raw_rs, data = handle_raw_record st r in
+      let outs = List.rev_append raw_rs outs in
       let datas = match data with None -> datas | Some d -> d :: datas in
-      let* st', raw_rs', data = handle_records st datas rs in
-      Ok (st', raw_rs @ raw_rs', data)
+      (handle_records [@tailcall]) st outs datas rs
   in
   match
     let* in_records, fragment = separate_records (state.fragment ^ buf) in
-    let* state', out_records, data = handle_records state [] in_records in
+    let* state', out_records, data = handle_records state [] [] in_records in
     let version = state'.handshake.protocol_version in
     let resp = match out_records with
       | [] -> None
