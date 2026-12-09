@@ -25,7 +25,8 @@ module Or_error = struct
   ;;
 
   let lift_asn_error_of_string f ~contents =
-    f contents |> of_result ~to_string:(fun (`Parse msg) -> msg)
+    f contents |> of_result
+      ~to_string:(function `Eof msg -> msg | `Parse msg -> msg)
   ;;
 end
 
