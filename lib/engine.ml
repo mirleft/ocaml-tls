@@ -535,6 +535,8 @@ let handle_tls state buf =
       if left = 0 then
         "", 0
       else if fragment_off > 5 + 1 lsl 14 + 2048 then
+        (* reduce memory usage of fragment by removing the front if the offset
+           is more than one maximum tls record *)
         String.sub input fragment_off left, 0
       else
         input, fragment_off
