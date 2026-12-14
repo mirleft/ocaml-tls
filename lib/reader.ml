@@ -45,7 +45,7 @@ let parse_version = catch parse_version_exn
 
 let parse_any_version = catch parse_any_version_exn
 
-let parse_record_off buf off =
+let parse_record buf off =
   if String.length buf - off < 5 then
     Ok (`Fragment off)
   else
@@ -69,17 +69,6 @@ let parse_record_off buf off =
       | _, None -> Error (`Unexpected (`Content_type typ))
       | Some version, Some content_type ->
         Ok (`Record (({ content_type ; version }, off + 5, x), off + 5 + x))
-
-let parse_record buf off =
-  match parse_record_off buf off with
-  | Ok (`Fragment off) ->
-    let r =
-      if off = 0 then buf else String.sub buf off (String.length buf - off)
-    in
-    Ok (`Fragment r)
-  | Ok (`Record ((hdr, payload_off, len), next)) ->
-    Ok (`Record ((hdr, String.sub buf payload_off len), next))
-  | Error e -> Error e
 
 let validate_alert (lvl, typ) =
   let open Packet in

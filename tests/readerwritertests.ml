@@ -23,8 +23,9 @@ let readerwriter_header (v, ct, cs) _ =
   let buf = Writer.assemble_hdr v (ct, cs) in
   let l = String.length buf in
   match Reader.parse_record buf 0 with
-  | Ok (`Record ((hdr, payload), f)) ->
+  | Ok (`Record ((hdr, off, len), f)) ->
     let open Core in
+    let payload = String.sub buf off len in
     assert_equal l f ;
     assert_equal (v :> tls_any_version) hdr.version ;
     assert_equal ct hdr.content_type ;
@@ -32,11 +33,11 @@ let readerwriter_header (v, ct, cs) _ =
     let buf' = Writer.assemble_hdr v (hdr.content_type, payload) in
     let l' = String.length buf' in
     (match Reader.parse_record buf' 0 with
-     | Ok (`Record ((hdr, payload), f)) ->
+     | Ok (`Record ((hdr, off, len), f)) ->
        assert_equal l' f ;
        assert_equal (v :> tls_any_version) hdr.version ;
        assert_equal ct hdr.content_type ;
-       assert_cs_eq cs payload ;
+       assert_cs_eq cs (String.sub buf' off len) ;
      | _ -> assert_failure "inner header broken")
   | _ -> assert_failure "header broken"
 

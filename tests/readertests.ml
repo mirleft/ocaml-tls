@@ -83,11 +83,11 @@ let good_record_parser (bytes, result) _ =
   let buf = list_to_cstruct bytes in
   let open Reader in
   match parse_record buf 0, result with
-  | Ok (`Record ((hdr, x), f)), `Record ((rhdr, y), g) ->
+  | Ok (`Record ((hdr, off, len), f)), `Record ((rhdr, y), g) ->
     assert_equal rhdr hdr ;
-    assert_cs_eq y x ;
+    assert_cs_eq y (String.sub buf off len) ;
     assert_equal g f
-  | Ok `Fragment x, `Fragment y -> assert_cs_eq y x
+  | Ok `Fragment x, `Fragment y -> assert_equal y x
   | Error `Record_overflow x, `Overflow y -> assert_equal y x
   | Error `Protocol_version `Unknown_record x, `UnknownVersion y -> assert_equal y x
   | Error `Unexpected `Content_type x, `UnknownContent y -> assert_equal y x
@@ -105,9 +105,9 @@ let good_records =
     ([ 16 ; 3 ; 1 ; 0 ; 0 ], `UnknownContent 16 ) ;
     ([ 19 ; 3 ; 1 ; 0 ; 0 ], `UnknownContent 19 ) ;
     ([ 20 ; 5 ; 1 ; 0 ; 0 ], `UnknownVersion (5, 1) ) ;
-    ([ 20 ; 3 ; 1 ; 0 ; 100 ], `Fragment (list_to_cstruct [ 20 ; 3 ; 1 ; 0 ; 100 ] )) ;
-    ([ 0 ], `Fragment (list_to_cstruct [ 0 ])) ;
-    ([ ], `Fragment empty) ;
+    ([ 20 ; 3 ; 1 ; 0 ; 100 ], `Fragment 0) ;
+    ([ 0 ], `Fragment 0) ;
+    ([ ], `Fragment 0) ;
     ([ 20 ; 3 ; 1 ; 0 ; 0 ; 0 ], `Record (({ content_type = CHANGE_CIPHER_SPEC ; version = `TLS_1_0 }, empty), 5) ) ;
     ([ 0 ; 0 ; 0 ; 255 ; 255 ], `Overflow 65535) ;
     ([ 0 ; 0 ; 0 ; 72 ; 1 ], `Overflow 18433)
