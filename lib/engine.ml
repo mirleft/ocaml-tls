@@ -282,19 +282,19 @@ let decrypt ?(trial = false) (version : tls_version) (st : crypto_state) ty src 
 (* party time *)
 let separate_records : string -> (raw_record list * string, failure) result
   = fun buf ->
-    let rec go buf off =
+    let rec go buf off acc =
       match Reader.parse_record buf off with
       | Ok (`Fragment off) ->
         let b = if off = 0 then buf else String.sub buf off (String.length buf - off) in
-        Ok ([], b)
+        Ok (List.rev acc, b)
       | Ok (`Record ((hdr, poff, len), off)) ->
-        let* tl, frag = go buf off in
-        Ok ((hdr, buf, poff, len) :: tl, frag)
+        let acc = (hdr, buf, poff, len) :: acc in
+        (go [@tailcall]) buf off acc
       | Error e ->
         Tracing.cs ~tag:"buf-in" buf ;
         Error (`Fatal e)
     in
-    go buf 0
+    go buf 0 []
 
 let encrypt_records encryptor version records =
   let rec crypt st acc = function
