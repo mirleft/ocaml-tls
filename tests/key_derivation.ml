@@ -430,12 +430,15 @@ let processed_payload () =
   in
   let nonce = Tls.Crypto.aead_nonce write_handshake_iv 0L in
   let key = Mirage_crypto.AES.GCM.of_secret write_handshake_key in
-  let adata = Tls.Writer.assemble_hdr `TLS_1_2 (Tls.Packet.APPLICATION_DATA, "") in
-  Bytes.set_uint16_be (Bytes.unsafe_of_string adata) 3 (17 + String.length server_payload) ;
+  let adata = Bytes.create 5 in
+  Tls.Writer.assemble_hdr_into adata 0 `TLS_1_2 Tls.Packet.APPLICATION_DATA 0;
+  Bytes.set_uint16_be adata 3 (17 + String.length server_payload) ;
   let res =
-    Mirage_crypto.AES.GCM.authenticate_encrypt ~key ~adata ~nonce buf
+    Mirage_crypto.AES.GCM.authenticate_encrypt ~key ~adata:(Bytes.unsafe_to_string adata) ~nonce buf
   in
-  let data = Tls.Writer.assemble_hdr `TLS_1_2 (Tls.Packet.APPLICATION_DATA, res) in
+  let data = Bytes.create 5 in
+  Tls.Writer.assemble_hdr_into data 0 `TLS_1_2 Tls.Packet.APPLICATION_DATA (String.length res);
+  let data = Bytes.unsafe_to_string data ^ res in
   Alcotest.check cs __LOC__ server_payload_processed data
 
 let c_finished = Ohex.decode {|

@@ -5,7 +5,7 @@ val assemble_handshake : Core.tls_handshake -> string
 
 val assemble_message_hash : int -> string
 
-val assemble_hdr : Core.tls_version -> (Packet.content_type * string) -> string
+val assemble_hdr_into : bytes -> int -> Core.tls_version -> Packet.content_type -> int -> unit
 
 val assemble_alert : ?level:Packet.alert_level -> Packet.alert_type -> string
 

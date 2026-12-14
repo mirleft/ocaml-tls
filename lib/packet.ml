@@ -8,6 +8,8 @@ let set_uint24_len ~off buf num =
   Bytes.set_uint16_be buf off (num / 0x100);
   Bytes.set_uint8 buf (off + 2) (num mod 0x100)
 
+let record_header_size = 5
+
 (* TLS record content type *)
 type content_type =
   | CHANGE_CIPHER_SPEC
