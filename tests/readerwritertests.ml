@@ -20,7 +20,9 @@ let version_tests =
     "ReadWrite version TLS-1.2" >:: readerwriter_version `TLS_1_2 ]
 
 let readerwriter_header (v, ct, cs) _ =
-  let buf = Writer.assemble_hdr v (ct, cs) in
+  let buf = Bytes.create 5 in
+  Writer.assemble_hdr_into buf 0 v ct (String.length cs);
+  let buf = Bytes.unsafe_to_string buf ^ cs in
   let l = String.length buf in
   match Reader.parse_record buf 0 with
   | Ok (`Record ((hdr, off, len), f)) ->
@@ -30,7 +32,9 @@ let readerwriter_header (v, ct, cs) _ =
     assert_equal (v :> tls_any_version) hdr.version ;
     assert_equal ct hdr.content_type ;
     assert_cs_eq cs payload ;
-    let buf' = Writer.assemble_hdr v (hdr.content_type, payload) in
+    let buf' = Bytes.create 5 in
+    Writer.assemble_hdr_into buf' 0 v hdr.content_type (String.length payload);
+    let buf' = Bytes.unsafe_to_string buf' ^ payload in
     let l' = String.length buf' in
     (match Reader.parse_record buf' 0 with
      | Ok (`Record ((hdr, off, len), f)) ->

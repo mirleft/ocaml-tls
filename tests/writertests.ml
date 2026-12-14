@@ -18,7 +18,9 @@ let version_tests =
     version_assembler_tests
 
 let hdr_assembler (ver, ct, cs, res) _ =
-  let buf = Writer.assemble_hdr ver (ct, (list_to_cstruct cs)) in
+  let buf = Bytes.create 5 in
+  Writer.assemble_hdr_into buf 0 ver ct (List.length cs);
+  let buf = Bytes.unsafe_to_string buf ^ list_to_cstruct cs in
   let res' = list_to_cstruct res in
   assert_cs_eq buf res'
 

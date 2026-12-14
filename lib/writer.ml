@@ -25,11 +25,6 @@ let assemble_hdr_into buf off version content_type len =
   assemble_protocol_version_int buf (off + 1) version;
   Bytes.set_uint16_be buf (off + 3) len
 
-let assemble_hdr version (content_type, payload) =
-  let buf = Bytes.create record_header_size in
-  assemble_hdr_into buf 0 version content_type (String.length payload);
-  Bytes.unsafe_to_string buf ^ payload
-
 type len = One | Two | Three
 
 let assemble_list ?none_if_empty lenb f elements =
