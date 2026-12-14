@@ -532,9 +532,12 @@ let handle_tls state buf =
     let* in_records, fragment_off = separate_records input in
     let fragment, fragment_off =
       let left = String.length input - fragment_off in
-      if left = 0 then "", 0
-      else if fragment_off > 5 + 1 lsl 14 + 2048 then String.sub input fragment_off left, 0
-      else input, fragment_off
+      if left = 0 then
+        "", 0
+      else if fragment_off > 5 + 1 lsl 14 + 2048 then
+        String.sub input fragment_off left, 0
+      else
+        input, fragment_off
     in
     let* state', out_records, data = handle_records state [] [] in_records in
     let version = state'.handshake.protocol_version in
