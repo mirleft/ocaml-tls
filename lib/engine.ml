@@ -685,6 +685,15 @@ let client config =
   let client_hello, ch, raw =
     match config.Config.cached_ticket, config.Config.ticket_cache with
     | None, _ | _, None ->
+      (* RFC 9846, section 4.7.1: the server may only give tickets to a client
+         that sends this extension. OpenSSL 4.1 enforces it. *)
+      let client_hello =
+        match config.Config.ticket_cache, max_protocol_version config.protocol_versions with
+        | Some _, `TLS_1_3 ->
+          let kex = `PskKeyExchangeModes [ Packet.PSK_KE_DHE ] in
+          { client_hello with extensions = client_hello.extensions @ [ kex ] }
+        | _ -> client_hello
+      in
       let ch = ClientHello client_hello in
       client_hello, ch, Writer.assemble_handshake ch
     | Some (psk, epoch), Some cache ->
